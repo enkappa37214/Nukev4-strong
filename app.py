@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 from fpdf import FPDF
+import math
 import locale
 import streamlit.components.v1 as components 
 from datetime import datetime  # Add this line
@@ -44,11 +45,7 @@ CONFIG = {
 
 # --- KINEMATIC CONSTANTS (Mega v4 Specifics) ---
 KINEMATIC_MAP = {
-    "BASE_RING": 32,             # Optimized chainring size
-    "LSC_PER_TOOTH": 0.5,        # LSC Clicks per tooth delta
     "KICKBACK_REB_OFFSET": 2,    # Clicks to open Rebound (Faster)
-    "GEO_CORRECTION_LSC": -1,    # Clicks to soften Fork LSC
-    "SIZE_L_REACH_CORRECTION": -1 # [NEW] Soften Fork LSC for 475mm Reach
 }
 
 # --- DATA DICTIONARIES ---
@@ -193,8 +190,9 @@ DEFAULTS = {
 
 # 2. Type Converters (URL strings -> Python Types)
 def safe_float(val, default):
-    try: return float(val)
+    try: num = float(val)
     except (ValueError, TypeError): return default
+    return num if math.isfinite(num) else default
 
 def safe_int(val, default):
     try: return int(val)
@@ -205,10 +203,44 @@ def safe_bool(val, default):
         return val.lower() == "true"
     return bool(val) if val is not None else default
 
+# Allowed values for anything that can arrive through a shared link
+NUMBER_LIMITS = {
+    "rider_kg": (40.0, 140.0), "bike_kg": (10.0, 30.0), "unsprung_kg": (2.0, 10.0),
+    "sag_slider": (30.0, 35.0), "bias_slider": (55, 70), "altitude": (0, 3000),
+}
+
+def allowed_choices(key):
+    return {
+        "chainring_size": [30, 32, 34, 36],
+        "temperature": ["Standard (>10°C)", "Cool (0-10°C)", "Freezing (<0°C)"],
+        "trail_condition": ["Dry", "Wet", "Mud"],
+        "style_select": list(STYLES),
+        "previous_style": list(STYLES),
+        "spring_override": ["Auto"] + [str(r) for r in range(300, 650, 5)],
+        "neopos_override": ["Auto", "0", "1", "2", "3"],
+        "valve_override": ["Auto"] + list(FORK_VALVE_SPECS),
+        "shock_valve_override": ["Auto"] + list(SHOCK_VALVE_SPECS),
+        "tire_casing_front": list(TIRE_CASINGS),
+        "tire_casing_rear": list(TIRE_CASINGS),
+        "tire_width": list(TIRE_WIDTHS),
+        "tire_insert": list(TIRE_INSERTS),
+        "problem_select": list(DIAGNOSTIC_PROBLEMS),
+    }.get(key)
+
+def clean_value(key, value):
+    if key in NUMBER_LIMITS:
+        low, high = NUMBER_LIMITS[key]
+        return min(high, max(low, value))
+    choices = allowed_choices(key)
+    if choices is not None and value not in choices:
+        return DEFAULTS[key]
+    return value
+
 # 3. The "Load Game" Function
 def initialize_state():
     # A. Check URL for saved data
     query_params = st.query_params
+    new_keys = [key for key in DEFAULTS if key not in st.session_state]
     
     # B. Load each key: URL Priority -> Default Fallback
     # Floats
@@ -245,6 +277,10 @@ def initialize_state():
         if key not in st.session_state:
             val = query_params.get(key, DEFAULTS[key])
             st.session_state[key] = val
+
+    # C. Replace out-of-range or unknown values, so a bad link cannot crash the app
+    for key in new_keys:
+        st.session_state[key] = clean_value(key, st.session_state[key])
 
 # 4. The "Save" Function (Run this on every interaction)
 def sync_to_url():
@@ -482,38 +518,13 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     # --- KINEMATIC LOGIC LAYER (NEW) ---
     kinematic_notes = []
 
-    # 1. CHAINRING & ANTI-SQUAT (Rear Support)
-    # Physics: Larger ring = Less Anti-Squat = Needs more LSC
-    ring_delta = chainring_size - KINEMATIC_MAP["BASE_RING"]
-    # Physics: Deeper sag = Less Anti-Squat = Needs more LSC
-    sag_depth_delta = max(0, final_sag_pct - 30.0)
-    
-    as_lsc_comp = (ring_delta * KINEMATIC_MAP["LSC_PER_TOOTH"]) + (sag_depth_delta * 0.2)
-    
-        
-    as_lsc_comp_int = int(round(as_lsc_comp))
-    if as_lsc_comp_int != 0:
-        kinematic_notes.append(f"Anti-Squat ({as_lsc_comp_int:+} LSC)")
-
-    # 2. DYNAMIC GEOMETRY (Chassis Pitch)
-    # Physics: Deep rear + Stiff front = Chopper (Understeer). Soften front to level chassis.
-    pitch_imbalance = 0
-    if not is_recovery and final_sag_pct >= 34.0 and fork_valve_active in ["Green", "Orange", "Gold"]:
-        pitch_imbalance = KINEMATIC_MAP["GEO_CORRECTION_LSC"]
-        kinematic_notes.append("Geo Correction (-Fork LSC)")
-
-    # 3. KICKBACK & CHAIN GROWTH (Return Speed)
+    # KICKBACK & CHAIN GROWTH (Return Speed)
     # Physics: High chain tension fights return. Speed up rebound to compensate.
     kickback_reb_mod = 0
     if style_key in ["Steep / Tech", "Plush"]:
         kickback_reb_mod = KINEMATIC_MAP["KICKBACK_REB_OFFSET"]
         kinematic_notes.append(f"Kickback Mgmt (+{kickback_reb_mod} Reb)")
     
-    # 4. SIZE LARGE REACH CORRECTION
-    # The 475mm Reach makes weighting the front harder. Soften LSC to help bite.
-    fork_reach_mod = KINEMATIC_MAP["SIZE_L_REACH_CORRECTION"]
-    kinematic_notes.append("Size L Reach (-1 Fork LSC)")
-
     # --- FINAL DAMPING APPLY ---
     # Shock Rebound
     reb_clicks = 7 - int((active_rate - 450) / 50)
@@ -533,8 +544,6 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     if final_sag_pct > 32.0: base_lsc -= 1
     
     base_lsc += lsc_adj_shock + diag_shock_lsc
-    # Apply Kinematics
-    base_lsc += as_lsc_comp_int
     
     if is_recovery: base_lsc += RECOVERY_SHOCK_LSC_OPEN
     lsc_clicks = max(1, min(CONFIG["COMP_CLICKS_SHOCK"], base_lsc))
@@ -586,8 +595,6 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     
     fork_lsc += lsc_neopos_offset + lsc_valve_offset
     fork_lsc += lsc_adj_fork + diag_fork_lsc
-    # Apply Kinematics
-    fork_lsc += pitch_imbalance + fork_reach_mod # Added reach correction
     fork_lsc = max(0, min(12, fork_lsc))
 
     
@@ -638,10 +645,10 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     final_r_psi = max(18.0, min(35.0, base_r)) * fork_psi_mult
 
     # Calculate Total Adjustment Values for Visualization
-    shock_reb_total_adj = reb_adj_shock + diag_shock_reb
-    shock_lsc_total_adj = lsc_adj_shock + diag_shock_lsc
-    fork_reb_total_adj = reb_adj_fork + diag_fork_reb
-    fork_lsc_total_adj = lsc_adj_fork + diag_fork_lsc
+    shock_reb_total_adj = reb_adj_shock
+    shock_lsc_total_adj = lsc_adj_shock
+    fork_reb_total_adj = reb_adj_fork
+    fork_lsc_total_adj = lsc_adj_fork
 
     return {
         "mod_rate": ideal_rate_exact,
@@ -708,7 +715,7 @@ with col_env1:
     temperature = st.selectbox("Temperature", ["Standard (>10°C)", "Cool (0-10°C)", "Freezing (<0°C)"], key="temperature")
     
 with col_env2:
-    chainring_size = st.selectbox("Chainring Size", [30, 32, 34, 36], index=1, key="chainring_size", help="Affects Anti-Squat. 30T=Crisp, 34T=Plush.")
+    chainring_size = st.selectbox("Chainring Size", [30, 32, 34, 36], index=1, key="chainring_size", help="Shown in the PDF report. It does not change any setting.")
 
 col_alt, col_dummy = st.columns([0.5, 0.5])
 with col_alt:
@@ -837,7 +844,10 @@ tp1.metric("Front Tire (Indoor)", f"{res['tire_front']:.1f} psi")
 tp2.metric("Rear Tire (Indoor)", f"{res['tire_rear']:.1f} psi")
 
 if temperature != "Standard (>10°C)":
-    st.info(f"**ℹ️ Winter Protocol:** Inflate tires to these pressures **Indoors**. They will drop ~{int((res['tire_front']*(1-(1/1.05))) if 'Freezing' in temperature else (res['tire_front']*(1-(1/1.02))))} PSI when exposed to outdoor cold.")
+    cold_mult = 1.05 if "Freezing" in temperature else 1.02
+    add_front = res['tire_front'] * (1 - 1 / cold_mult)
+    add_rear = res['tire_rear'] * (1 - 1 / cold_mult)
+    st.info(f"**ℹ️ Winter Protocol:** Inflate **indoors**. These pressures include +{add_front:.1f} psi front and +{add_rear:.1f} psi rear for the cold. Coming from a warm room, the real drop can be larger, so check the tyres again outdoors.")
 
 st.markdown("---")
 
@@ -861,17 +871,15 @@ with c1:
     d1, d2 = st.columns(2)
     
     # Custom Delta String for Shock
-    d_reb_str = None
-    if res['diag_shock_reb_val'] != 0: d_reb_str = f"{res['diag_shock_reb_val']:+d} (Diag)"
-    elif res['shock_reb_adj'] != 0: d_reb_str = f"{res['shock_reb_adj']:+d} (Winter)"
+    reb_parts = []
+    if res['diag_shock_reb_val'] != 0: reb_parts.append(f"{res['diag_shock_reb_val']:+d} (Diag)")
+    if res['shock_reb_adj'] != 0: reb_parts.append(f"{res['shock_reb_adj']:+d} (Winter)")
+    d_reb_str = ", ".join(reb_parts) if reb_parts else None
 
     # Build Compression string with Kinematics
     d_lsc_str = []
     if res['diag_shock_lsc_val'] != 0: d_lsc_str.append(f"{res['diag_shock_lsc_val']:+d} (Diag)")
     if res['shock_lsc_adj'] != 0: d_lsc_str.append(f"{res['shock_lsc_adj']:+d} (Cond)")
-    if res['kinematic_notes']: 
-        for note in res['kinematic_notes']:
-            if "Anti-Squat" in note: d_lsc_str.append(note)
 
     d1.metric("Rebound", f"{res['shock_reb']}", delta=d_reb_str)
     d2.metric("Compression", f"{res['shock_lsc']}", delta=", ".join(d_lsc_str) if d_lsc_str else None)
@@ -898,17 +906,14 @@ with c2:
     d3, d4 = st.columns(2)
     
     # Custom Delta String for Fork
-    f_reb_str = None
-    if res['diag_fork_reb_val'] != 0: f_reb_str = f"{res['diag_fork_reb_val']:+d} (Diag)"
-    elif res['fork_reb_adj'] != 0: f_reb_str = f"{res['fork_reb_adj']:+d} (Winter)"
+    reb_parts = []
+    if res['diag_fork_reb_val'] != 0: reb_parts.append(f"{res['diag_fork_reb_val']:+d} (Diag)")
+    if res['fork_reb_adj'] != 0: reb_parts.append(f"{res['fork_reb_adj']:+d} (Winter)")
+    f_reb_str = ", ".join(reb_parts) if reb_parts else None
 
     f_lsc_str = []
     if res['diag_fork_lsc_val'] != 0: f_lsc_str.append(f"{res['diag_fork_lsc_val']:+d} (Diag)")
     if res['fork_lsc_adj'] != 0: f_lsc_str.append(f"{res['fork_lsc_adj']:+d} (Cond)")
-    if res['kinematic_notes']: 
-        for note in res['kinematic_notes']:
-            # Capture both standard Geo notes and Size L Reach notes
-            if "Geo" in note or "Reach" in note: f_lsc_str.append(note)
 
     d3.metric("Rebound", f"{res['fork_reb']}", delta=f_reb_str)
     d4.metric("Compression", f"{res['fork_lsc']}", delta=", ".join(f_lsc_str) if f_lsc_str else None)
