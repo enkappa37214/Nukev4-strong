@@ -75,6 +75,12 @@ FORK_VALVE_SPECS = {
     "Red":      {"support": 6, "ramp": 7}, 
 }
 
+# Next softer valve in the same series (none for the softest ones)
+SOFTER_FORK_VALVE = {
+    "Titanium": "Green", "Green": "Orange", "Orange": "Gold", "Gold": "Purple",
+    "Red": "Blue", "Blue": "Bronze",
+}
+
 SHOCK_VALVE_SPECS = {
     "Gold":   {"support": 3, "ramp": 3},
     "Orange": {"support": 5, "ramp": 5},
@@ -117,7 +123,7 @@ DIAGNOSTIC_PROBLEMS = {
         "diagnosis": "High-speed oil flow restricted. Valve is too stiff.",
         "action": "softer_fork_valve", 
         "value": "Gold", 
-        "msg": "⚠️ **Hardware Limit:** Clickers cannot fix high-speed spiking. Switch to a Softer CTS Valve (e.g., Gold)."
+        "msg": "⚠️ **Hardware Limit:** Clickers cannot fix high-speed spiking."
     },
     
     # --- REAR END ---
@@ -131,7 +137,7 @@ DIAGNOSTIC_PROBLEMS = {
         "diagnosis": "Spring rate insufficient for hit size.",
         "action": "increase_spring_dynamic", 
         "value": 0.05, # Represents a 5% increase
-        "msg": "⚠️ **Hardware Limit:** Hydraulics overwhelmed. Increase Sprindex by 15-25 lbs based on current feel."
+        "msg": "⚠️ **Hardware Limit:** Hydraulics overwhelmed. You need more spring: see the Sprindex amount under Rear Shock."
     },
     "Rear: Top-stroke harshness": { 
         "diagnosis": "Excessive preload fighting initial movement.",
@@ -264,7 +270,7 @@ def update_style_logic():
 def update_rec_logic():
     if st.session_state.is_rec:
         st.session_state.previous_style = st.session_state.style_select
-        st.session_state.style_select = "Plush"
+        st.session_state.style_select = "Trail"
         st.session_state.sag_slider = 35.0
     else:
         st.session_state.style_select = st.session_state.get("previous_style", "Trail")
@@ -302,8 +308,12 @@ st.markdown(f"""
 # 2. HELPER FUNCTIONS
 # ==========================================================
 
+# Recovery Mode = Trail setup with these two differences (plus the 35% sag preset)
+RECOVERY_SHOCK_LSC_OPEN = 3   # extra shock compression clicks from closed (softer)
+RECOVERY_PSI_BELOW_KG = 10    # fork floor: rider kg - 10 = low end of the Selva V manual chart (psi)
+
 def get_fork_cts(style, weight, is_recovery):
-    if is_recovery: return "Bronze" 
+    if is_recovery: style = "Trail"
     if style == "Flow / Park": return "Blue"
     if style == "Trail": return "Gold"
     if style == "Steep / Tech": 
@@ -315,14 +325,14 @@ def get_fork_cts(style, weight, is_recovery):
     return "Gold"
 
 def get_shock_cts_ideal(style, weight, is_recovery):
-    if is_recovery: return "Gold"
+    if is_recovery: style = "Trail"
     if weight > 90: return "Green" # Heavy riders
     if weight < 70: return "Gold"  # Light riders
     if style == "Plush": return "Gold"
     return "Orange" # Standard
 
 def get_neopos_count(weight, style, is_recovery):
-    if is_recovery: return 1
+    if is_recovery: style = "Trail"
     val = 1
     if style in ["Flow / Park", "Steep / Tech"]: val += 1
     if style == "Plush": val = 0
@@ -331,6 +341,7 @@ def get_neopos_count(weight, style, is_recovery):
     return max(0, min(3, val))
 
 def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_manual, altitude, temperature, trail_condition, is_recovery, chainring_size, neopos_select, spring_override, fork_valve_override, shock_valve_override, tire_casing_front, tire_casing_rear, tire_width, tire_insert, is_tubeless, problem_select):
+    if is_recovery: style_key = "Trail"  # also covers shared links that carry another style
     s_data = STYLES[style_key]
     
     # --- 1. CONFIGURATION ---
@@ -458,7 +469,14 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
             adjustment = round((ideal_rate_exact * val) / 5) * 5
             adjustment = max(10, adjustment) 
             hardware_msg = f"⚠️ **Hardware Limit:** Increase Sprindex by **{adjustment} lbs** to stop harsh bottom-out."
-        elif action in ["softer_fork_valve", "check_preload"]:
+        elif action == "softer_fork_valve":
+            softer = SOFTER_FORK_VALVE.get(fork_valve_active)
+            if softer:
+                diag_msg += f" Switch from {fork_valve_active} to a softer CTS Valve: **{softer}**."
+            else:
+                diag_msg += f" {fork_valve_active} is already the softest CTS Valve in its series: check that pressure is not too high and rebound not too slow."
+            hardware_msg = diag_msg
+        elif action == "check_preload":
             hardware_msg = diag_msg
 
     # --- KINEMATIC LOGIC LAYER (NEW) ---
@@ -472,8 +490,6 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     
     as_lsc_comp = (ring_delta * KINEMATIC_MAP["LSC_PER_TOOTH"]) + (sag_depth_delta * 0.2)
     
-    if is_recovery:
-        as_lsc_comp *= 0.5 # Relax support in recovery
         
     as_lsc_comp_int = int(round(as_lsc_comp))
     if as_lsc_comp_int != 0:
@@ -482,17 +498,15 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     # 2. DYNAMIC GEOMETRY (Chassis Pitch)
     # Physics: Deep rear + Stiff front = Chopper (Understeer). Soften front to level chassis.
     pitch_imbalance = 0
-    if final_sag_pct >= 34.0 and fork_valve_active in ["Green", "Orange", "Gold"]:
+    if not is_recovery and final_sag_pct >= 34.0 and fork_valve_active in ["Green", "Orange", "Gold"]:
         pitch_imbalance = KINEMATIC_MAP["GEO_CORRECTION_LSC"]
-        if not is_recovery:
-             kinematic_notes.append("Geo Correction (-Fork LSC)")
+        kinematic_notes.append("Geo Correction (-Fork LSC)")
 
     # 3. KICKBACK & CHAIN GROWTH (Return Speed)
     # Physics: High chain tension fights return. Speed up rebound to compensate.
     kickback_reb_mod = 0
-    if style_key in ["Steep / Tech", "Plush"] or is_recovery:
+    if style_key in ["Steep / Tech", "Plush"]:
         kickback_reb_mod = KINEMATIC_MAP["KICKBACK_REB_OFFSET"]
-        if is_recovery: kickback_reb_mod += 1
         kinematic_notes.append(f"Kickback Mgmt (+{kickback_reb_mod} Reb)")
     
     # 4. SIZE LARGE REACH CORRECTION
@@ -516,13 +530,13 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     lsc_shock_valve_offset = int(shock_support_delta * 1.5)
 
     base_lsc = 9 + s_data["lsc_offset"] + lsc_spring_comp + lsc_chassis_bal + lsc_shock_valve_offset
-    if final_sag_pct > 32.0 and not is_recovery: base_lsc -= 1
+    if final_sag_pct > 32.0: base_lsc -= 1
     
     base_lsc += lsc_adj_shock + diag_shock_lsc
     # Apply Kinematics
     base_lsc += as_lsc_comp_int
     
-    if is_recovery: base_lsc = 17 
+    if is_recovery: base_lsc += RECOVERY_SHOCK_LSC_OPEN
     lsc_clicks = max(1, min(CONFIG["COMP_CLICKS_SHOCK"], base_lsc))
 
         # Fork
@@ -546,10 +560,10 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
         psi_safety = abs(effective_neopos_delta) * 3.0
         
     raw_psi = base_psi - (final_neopos_count * CONFIG["NEOPOS_PSI_DROP"]) - alt_penalty + psi_safety
-    if is_recovery: raw_psi = max(40, raw_psi * 0.9)
 
     psi_correction_factor = 1.0 - (fork_support_delta * 0.03)
     final_psi = raw_psi * psi_correction_factor
+    if is_recovery: final_psi = max(final_psi, rider_kg - RECOVERY_PSI_BELOW_KG)
     final_psi = final_psi * fork_psi_mult
     
     # Fork Rebound
@@ -689,7 +703,7 @@ col_rec, col_env1, col_env2 = st.columns(3)
 with col_rec:
     st.write("") 
     st.write("") 
-    is_rec = st.toggle("Recovery Mode", help="Max softness + Anti-Dive safety.", key="is_rec", on_change=update_rec_logic)
+    is_rec = st.toggle("Recovery Mode", help="Trail setup with softer rear compression. Rebound stays controlled, fork pressure stays up.", key="is_rec", on_change=update_rec_logic)
 with col_env1:
     temperature = st.selectbox("Temperature", ["Standard (>10°C)", "Cool (0-10°C)", "Freezing (<0°C)"], key="temperature")
     
@@ -837,7 +851,7 @@ with c1:
         st.caption(f"⚠️ **Geometry Shift:** Estimated Sag {res['sag_actual']:.1f}%")
     
     # [HARDWARE WARNING - SHOCK]
-    if res['hardware_msg'] and "Spring" in res['hardware_msg']:
+    if res['hardware_msg'] and "Sprindex" in res['hardware_msg']:
         st.error(res['hardware_msg'])
     elif res['hardware_msg'] and "Preload" in res['hardware_msg']:
         st.warning(res['hardware_msg'])
@@ -905,10 +919,15 @@ with c2:
         st.caption(f"• PSI/LSC {action} for {res['fork_cts']} support.")
     
     if is_rec:
-        st.warning("⚠️ Recovery Safety: Neopos reduced.")
+        st.info("Recovery: softer rear compression, fork pressure held up.")
 
 
 # PDF Generation
+def pdf_safe(text):
+    # The PDF's built-in font only covers Latin-1: drop emoji and Markdown bold
+    text = text.replace('\u26a0\ufe0f', '').replace('**', '').strip()
+    return text.encode('latin-1', 'replace').decode('latin-1')
+
 def generate_pdf(data):
     pdf = FPDF()
     pdf.add_page()
@@ -952,10 +971,9 @@ def generate_pdf(data):
         if problem_select != "None (Fresh Setup)":
             pdf.multi_cell(0, 6, f"Reported Issue: {problem_select}")
         if data['diag_msg']:
-            pdf.multi_cell(0, 6, f"Action: {data['diag_msg']}")
-        if data['hardware_msg']:
-            clean_msg = data['hardware_msg'].replace('⚠️', '').replace('**', '').strip()
-            pdf.multi_cell(0, 6, f"Hardware Warning: {clean_msg}")
+            pdf.multi_cell(0, 6, f"Action: {pdf_safe(data['diag_msg'])}")
+        if data['hardware_msg'] and data['hardware_msg'] != data['diag_msg']:
+            pdf.multi_cell(0, 6, f"Hardware Warning: {pdf_safe(data['hardware_msg'])}")
         pdf.set_text_color(0, 0, 0)
         
     # 5. Formula MOD
