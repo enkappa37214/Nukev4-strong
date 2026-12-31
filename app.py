@@ -184,7 +184,7 @@ DEFAULTS = {
     "sag_slider": 33.0,
     "bias_slider": 65,
     "spring_override": "390",
-    "neopos_override": "0",
+    "neopos_override": "1",
     "valve_override": "Auto",
     "shock_valve_override": "Auto",
     "tire_casing_front": "Reinforced (DD/SuperGravity)",
