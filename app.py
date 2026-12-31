@@ -623,7 +623,8 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     
     # --- FINAL DAMPING APPLY ---
     # Shock Rebound
-    reb_clicks = 7 - int((active_rate - 450) / 50)
+    # 6 clicks from closed (Formula MOD manual start) at 450 lbs/in, 1 click per 50 lbs/in, rounded to nearest
+    reb_clicks = 6 - math.floor((active_rate - 450) / 50 + 0.5)
     reb_clicks += reb_adj_shock + diag_shock_reb
     # Apply Kinematics
     reb_clicks += kickback_reb_mod
