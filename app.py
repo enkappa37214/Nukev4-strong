@@ -89,6 +89,20 @@ SHOCK_VALVE_SPECS = {
     "Green":  {"support": 8, "ramp": 8},
 }
 
+# Shock CTS choice by riding style and kitted rider weight (kg):
+# (Gold -> Orange, Orange -> Green). None = Green is never recommended.
+# Judgement based on Formula's valve descriptions and published tests, not Formula figures.
+SHOCK_CTS_CUTOFFS = {
+    "Plush":         (90, None),
+    "Trail":         (75, 100),
+    "Alpine Epic":   (75, 100),
+    "Steep / Tech":  (75, 100),
+    "Dynamic":       (65, 90),
+    "Flow / Park":   (65, 90),
+}
+SHOCK_CTS_OVERLAP_KG = 5   # Either side of a cutoff both valves are fine
+SHOCK_CTS_KG_PER_CLICK = 5 # Beyond the overlap: 1 compression click per 5 kg
+
 TIRE_CASINGS = {
     "Standard (EXO/SnakeSkin)": 0.0,
     "Reinforced (DD/SuperGravity)": -1.0,
@@ -146,6 +160,13 @@ DIAGNOSTIC_PROBLEMS = {
         "action": "check_preload",
         "value": 0,
         "msg": "⚠️ **Setup Check:** Ensure Spring Preload is < 2 turns. If sag is low, go down a spring rate."
+    },
+
+    "Rear: Harsh on braking bumps": {
+        "diagnosis": "Fast repeated hits: valve too firm, or rebound too slow to recover between them.",
+        "action": "braking_bumps",
+        "value": 1,
+        "msg": "Opened Shock Rebound (+1) so the rear recovers between hits."
     },
 
     # --- CHASSIS ---
@@ -404,10 +425,34 @@ def get_fork_cts(style, weight, is_recovery):
 
 def get_shock_cts_ideal(style, weight, is_recovery):
     if is_recovery: style = "Trail"
-    if weight > 90: return "Green" # Heavy riders
-    if weight < 70: return "Gold"  # Light riders
-    if style == "Plush": return "Gold"
-    return "Orange" # Standard
+    to_orange, to_green = SHOCK_CTS_CUTOFFS[style]
+    if weight < to_orange: return "Gold"
+    if to_green is not None and weight > to_green: return "Green"
+    return "Orange"
+
+def get_shock_cts_offset(style, weight, is_recovery, valve):
+    # Compression clicks that make up for a fitted valve that is too soft (-) or too firm (+).
+    # 0 inside the valve's own weight range, including the overlap; then phased in.
+    if is_recovery: style = "Trail"
+    to_orange, to_green = SHOCK_CTS_CUTOFFS[style]
+    ideal = get_shock_cts_ideal(style, weight, is_recovery)
+    if valve == ideal: return 0
+
+    def full(other):
+        return int(abs(SHOCK_VALVE_SPECS[valve]["support"] - SHOCK_VALVE_SPECS[other]["support"]) * 1.5)
+    def phased(kg_outside):
+        return math.ceil(max(0.0, kg_outside) / SHOCK_CTS_KG_PER_CLICK)
+
+    if valve == "Gold":
+        return -min(full("Green"), phased(weight - to_orange - SHOCK_CTS_OVERLAP_KG))
+    if valve == "Orange":
+        if ideal == "Gold":
+            return min(full(ideal), phased(to_orange - SHOCK_CTS_OVERLAP_KG - weight))
+        return -min(full(ideal), phased(weight - to_green - SHOCK_CTS_OVERLAP_KG))
+    # Green
+    if to_green is None:  # never recommended for this style: always corrected
+        return min(full("Gold"), full("Orange") + phased(to_orange - SHOCK_CTS_OVERLAP_KG - weight))
+    return min(full("Gold"), phased(to_green - SHOCK_CTS_OVERLAP_KG - weight))
 
 def get_neopos_count(weight, style, is_recovery):
     if is_recovery: style = "Trail"
@@ -440,10 +485,10 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     # Shock Active
     if shock_valve_override == "Auto":
         shock_valve_active = shock_valve_ideal
-        shock_valve_mismatch = False
     else:
         shock_valve_active = shock_valve_override
-        shock_valve_mismatch = (shock_valve_active != shock_valve_ideal)
+    lsc_shock_valve_offset = get_shock_cts_offset(style_key, rider_kg, is_recovery, shock_valve_active)
+    shock_valve_mismatch = (lsc_shock_valve_offset != 0)  # both valves are fine in the overlap
 
     if neopos_select == "Auto": 
         neopos_installed = neopos_rec
@@ -542,6 +587,14 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
         elif action == "balance_pitch":
             diag_shock_reb -= 2
             diag_fork_reb += 1
+        elif action == "braking_bumps":
+            diag_shock_reb += val
+            softer = SOFTER_SHOCK_VALVE.get(shock_valve_active)
+            if softer:
+                diag_msg += f" Shock: switch from {shock_valve_active} to the softer {softer} CTS Valve."
+            else:
+                diag_shock_lsc += 2
+                diag_msg += f" {shock_valve_active} is already the softest shock valve, so Shock Compression is opened too (+2)."
         # Hardware Flags
         if action == "increase_spring_dynamic":
             # Calculate 5% of ideal rate, rounded to nearest 5 lbs for Sprindex
@@ -574,6 +627,8 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     reb_clicks += reb_adj_shock + diag_shock_reb
     # Apply Kinematics
     reb_clicks += kickback_reb_mod
+    if diag_msg and problem_select == "Rear: Harsh on braking bumps" and reb_clicks > CONFIG["REBOUND_CLICKS_SHOCK"]:
+        diag_msg = diag_msg.replace("Opened Shock Rebound (+1) so the rear recovers between hits.", "Shock Rebound is already fully open.")
     reb_clicks = max(1, min(CONFIG["REBOUND_CLICKS_SHOCK"], reb_clicks))
     
     # Shock Compression
@@ -581,7 +636,6 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     neopos_delta = neopos_installed - neopos_rec
     lsc_chassis_bal = 0
     if neopos_delta < 0: lsc_chassis_bal = -abs(neopos_delta)
-    lsc_shock_valve_offset = int(shock_support_delta * 1.5)
 
     base_lsc = 9 + s_data["lsc_offset"] + lsc_spring_comp + lsc_chassis_bal + lsc_shock_valve_offset
     if final_sag_pct > 32.0: base_lsc -= 1
@@ -715,6 +769,7 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
         "bias": effective_bias_pct,
         "fork_valve_mismatch": fork_valve_mismatch,
         "shock_valve_mismatch": shock_valve_mismatch,
+        "shock_valve_offset": lsc_shock_valve_offset,
         "fork_support_delta": fork_support_delta,
         "shock_support_delta": shock_support_delta,
         "tire_front": final_f_psi,
@@ -942,7 +997,9 @@ with c1:
     
     if res['shock_valve_mismatch']:
         st.warning(f"⚠️ **Shock Compensation Active**")
-        st.caption(f"Valve: {res['shock_cts']} (Ideal: {res['shock_cts_ideal']})")
+        st.caption(f"Valve: {res['shock_cts']} (Ideal: {res['shock_cts_ideal']}). Compression offset to compensate: {res['shock_valve_offset']:+d}.")
+    elif res['shock_cts'] != res['shock_cts_ideal']:
+        st.caption(f"{res['shock_cts']} is fine here too: your weight is close to the change to {res['shock_cts_ideal']}.")
 
 with c2:
     st.metric(f"Pressure (pump {pump_location.lower()})", f"{res['fork_pump']:.1f} psi", delta=f"Active: {res['fork_neopos']} Neopos")
