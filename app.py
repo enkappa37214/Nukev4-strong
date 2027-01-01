@@ -191,7 +191,7 @@ DIAGNOSTIC_PROBLEMS = {
 # 1. Define Defaults
 DEFAULTS = {
     "rider_kg": 70.0,
-    "bike_kg": 16.5,
+    "bike_kg": 16.4,
     "unsprung_kg": 5.5,
     "is_rec": False,
     "chainring_size": 34,
