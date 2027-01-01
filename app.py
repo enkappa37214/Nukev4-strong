@@ -44,6 +44,11 @@ def pick_button(label, options, **kwargs):
 # Fork valves you own, shown as buttons. Add a name from FORK_VALVE_SPECS if you buy another.
 FORK_VALVES_OWNED = ["Purple", "Gold", "Bronze", "Blue"]
 
+# Outside temperature buttons (°C) -> the temperature the pressures are calculated for
+OUTSIDE_TEMPS = {"Below 0": -5.0, "0-10": 5.0, "10-25": 17.0, "Above 25": 30.0}
+# Same buttons -> how warm it is indoors when you pump up inside (°C)
+INSIDE_TEMPS = {"Below 0": 20.0, "0-10": 20.0, "10-25": 20.0, "Above 25": 25.0}
+
 # --- ENGINEERING CONSTANTS ---
 CONFIG = {
     "SHOCK_STROKE_MM": 62.5,
@@ -209,9 +214,8 @@ DEFAULTS = {
     "bike_kg": 16.4,
     "unsprung_kg": 5.5,
     "is_rec": False,
-    "outside_temp": 17.0,
+    "outside_band": "10-25",
     "pump_location": "Inside",
-    "room_temp": 20.0,
     "trail_condition": "Dry",
     "pump_altitude": 250,    # Advanced: no effect while both heights are equal
     "lowest_altitude": 250,
@@ -249,15 +253,23 @@ def safe_bool(val, default):
 # Old temperature choices in shared links -> a temperature in the same band
 OLD_TEMPERATURE_LINKS = {"Standard (>10°C)": 20.0, "Cool (0-10°C)": 5.0, "Freezing (<0°C)": -5.0}
 
+def outside_band_from_old_link(query_params):
+    # Links saved with an exact temperature, or with the first version's bands, open on the matching button
+    degrees = OLD_TEMPERATURE_LINKS.get(query_params.get("temperature"), OUTSIDE_TEMPS[DEFAULTS["outside_band"]])
+    degrees = safe_float(query_params.get("outside_temp"), degrees)
+    if degrees < 0: return "Below 0"
+    if degrees <= 10: return "0-10"
+    return "10-25" if degrees <= 25 else "Above 25"
+
 # Allowed values for anything that can arrive through a shared link
 NUMBER_LIMITS = {
     "rider_kg": (40.0, 140.0), "bike_kg": (10.0, 30.0), "unsprung_kg": (2.0, 10.0),
     "sag_slider": (30.0, 35.0), "bias_slider": (55, 70), "pump_altitude": (0, 3000), "lowest_altitude": (0, 3000),
-    "outside_temp": (-30.0, 45.0), "room_temp": (0.0, 35.0),
 }
 
 def allowed_choices(key):
     return {
+        "outside_band": list(OUTSIDE_TEMPS),
         "pump_location": ["Inside", "Outside"],
         "trail_condition": ["Dry", "Wet", "Mud"],
         "style_select": list(STYLES),
@@ -298,12 +310,6 @@ def initialize_state():
         st.session_state.unsprung_kg = safe_float(query_params.get("unsprung_kg"), DEFAULTS["unsprung_kg"])
     if "sag_slider" not in st.session_state:
         st.session_state.sag_slider = safe_float(query_params.get("sag_slider"), DEFAULTS["sag_slider"])
-    if "outside_temp" not in st.session_state:
-        # Links saved before the temperature box existed carry one of the old bands
-        old_band = OLD_TEMPERATURE_LINKS.get(query_params.get("temperature"), DEFAULTS["outside_temp"])
-        st.session_state.outside_temp = safe_float(query_params.get("outside_temp"), old_band)
-    if "room_temp" not in st.session_state:
-        st.session_state.room_temp = safe_float(query_params.get("room_temp"), DEFAULTS["room_temp"])
         
     # Integers
     if "pump_altitude" not in st.session_state:
@@ -320,6 +326,8 @@ def initialize_state():
         st.session_state.is_tubeless = safe_bool(query_params.get("is_tubeless"), DEFAULTS["is_tubeless"])
 
     # Strings (Direct Load)
+    if "outside_band" not in st.session_state:
+        st.session_state.outside_band = query_params.get("outside_band") or outside_band_from_old_link(query_params)
     text_keys = [
         "pump_location", "trail_condition", "style_select", "previous_style",
         "spring_override", "neopos_override", "valve_override", "shock_valve_override",
@@ -342,7 +350,7 @@ def sync_to_url():
         if key in st.session_state:
             params[key] = st.session_state[key]
     st.query_params.update(params)
-    for old_key in ("temperature", "altitude", "chainring_size"):  # no longer used
+    for old_key in ("temperature", "outside_temp", "room_temp", "altitude", "chainring_size"):  # no longer used
         if old_key in st.query_params:
             del st.query_params[old_key]
 
@@ -391,7 +399,7 @@ st.markdown(f"""
     .stSelectbox div[data-baseweb="select"] > div {{ background-color: {COLORS['card']}; }}
     div[role="dialog"] {{ background-color: {COLORS['card']}; }}
     .stSlider [data-baseweb="slider"] {{ color: {COLORS['petrol']}; }}
-    div[data-testid="stButtonGroup"] button {{ min-height: 2.75rem; }}
+    div[data-testid="stButtonGroup"] [role="radio"] {{ min-height: 2.75rem; }}
     .stButton>button {{ border: 1px solid {COLORS['accent']}; }}
 </style>
 """, unsafe_allow_html=True)
@@ -840,24 +848,21 @@ with col_w2:
 with col_w3:
     unsprung_kg = st.number_input("Unsprung Mass (kg)", 2.0, 10.0, key="unsprung_kg")
 
-col_rec, col_env1, col_env2 = st.columns(3)
+col_rec, col_trail = st.columns(2)
 with col_rec:
     st.write("") 
     st.write("") 
     is_rec = st.toggle("Recovery Mode", help="Trail setup with softer rear compression. Rebound stays controlled, fork pressure stays up.", key="is_rec", on_change=update_rec_logic)
-with col_env1:
-    outside_temp = st.number_input("Outside Temp (°C)", -30.0, 45.0, step=1.0, format="%.0f", key="outside_temp", help="Temperature where you will ride.")
-    
-with col_env2:
+with col_trail:
     trail_condition = pick_button("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
 
-col_pump, col_room = st.columns(2)
+col_out, col_pump = st.columns(2)
+with col_out:
+    outside_band = pick_button("Outside Temp (°C)", list(OUTSIDE_TEMPS), key="outside_band", help="Temperature where you will ride.")
+    outside_temp = OUTSIDE_TEMPS[outside_band]
 with col_pump:
-    pump_location = st.radio("Where do you pump up?", ["Inside", "Outside"], horizontal=True, key="pump_location", help="Outside: let the bike cool down to the outside temperature first.")
-room_temp = st.session_state.room_temp
-if pump_location == "Inside":
-    with col_room:
-        room_temp = st.number_input("Room Temp (°C)", 0.0, 35.0, step=1.0, format="%.0f", key="room_temp", help="Temperature of the bike when you pump it up.")
+    pump_location = pick_button("Where do you pump up?", ["Inside", "Outside"], key="pump_location", help="Outside: let the bike cool down or warm up to the outside temperature first.")
+room_temp = INSIDE_TEMPS[outside_band]
 
 with st.expander("Advanced"):
     st.caption("Altitude: only needed when you pump up at a different height than you ride. Equal heights change nothing.")
@@ -969,11 +974,11 @@ ride_place = f" at {lowest_altitude} m" if altitude_used else ""
 if altitude_used:
     st.info(f"⛰️ **Altitude: {res['altitude_psi']:+.1f} psi** on tires and fork (pumped at {pump_altitude} m, lowest point {lowest_altitude} m).")
 if pump_location == "Inside":
-    st.info(f"**ℹ️ Pump inside** with the bike at {room_temp:.0f}°C. Riding at {outside_temp:.0f}°C{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
+    st.info(f"**ℹ️ Pump inside** with the bike at about {room_temp:.0f}°C. Riding at about {outside_temp:.0f}°C{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
 elif altitude_used:
-    st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to {outside_temp:.0f}°C. Riding{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
+    st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to the outside temperature. Riding{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
 else:
-    st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to {outside_temp:.0f}°C. The pressures shown are the riding pressures.")
+    st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to the outside temperature. The pressures shown are the riding pressures.")
 
 for note in res['cold_notes']:
     st.info(f"❄️ {note}")
@@ -1080,8 +1085,8 @@ def generate_pdf(data):
     pdf.cell(200, 8, "Configuration & Environment", ln=True)
     pdf.set_font("Arial", size=10)
     pdf.cell(200, 6, f"Rider: {rider_kg}kg | Bike: {bike_kg}kg | Unsprung: {unsprung_kg}kg", ln=True)
-    pdf.cell(200, 6, f"Style: {style_key} | Outside: {outside_temp:.0f}°C | Cond: {trail_condition}", ln=True)
-    pump_text = f"Inside at {room_temp:.0f}°C" if pump_location == "Inside" else "Outside, at riding temperature"
+    pdf.cell(200, 6, f"Style: {style_key} | Outside: {outside_band} °C | Cond: {trail_condition}", ln=True)
+    pump_text = f"Inside at about {room_temp:.0f}°C" if pump_location == "Inside" else "Outside, at riding temperature"
     pdf.cell(200, 6, f"Pumped up: {pump_text}", ln=True)
     if altitude_used:
         pdf.cell(200, 6, f"Altitude: pumped at {pump_altitude} m, lowest point {lowest_altitude} m ({data['altitude_psi']:+.1f} psi)", ln=True)
