@@ -848,15 +848,9 @@ with col_w2:
 with col_w3:
     unsprung_kg = st.number_input("Unsprung Mass (kg)", 2.0, 10.0, key="unsprung_kg")
 
-col_rec, col_trail = st.columns(2)
-with col_rec:
-    st.write("") 
-    st.write("") 
-    is_rec = st.toggle("Recovery Mode", help="Trail setup with softer rear compression. Rebound stays controlled, fork pressure stays up.", key="is_rec", on_change=update_rec_logic)
+col_trail, col_out, col_pump = st.columns([1.1, 1.8, 1.1])
 with col_trail:
     trail_condition = pick_button("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
-
-col_out, col_pump = st.columns(2)
 with col_out:
     outside_band = pick_button("Outside Temp (°C)", list(OUTSIDE_TEMPS), key="outside_band", help="Temperature where you will ride.")
     outside_temp = OUTSIDE_TEMPS[outside_band]
@@ -875,6 +869,7 @@ with st.expander("Advanced"):
 st.markdown("---")
 
 st.subheader("2. Tuning")
+is_rec = st.toggle("Recovery Mode", help="Trail setup with softer rear compression. Rebound stays controlled, fork pressure stays up.", key="is_rec", on_change=update_rec_logic)
 col_style, col_sag, col_bias = st.columns(3)
 with col_style:
     style_key = pick_from_list("Riding Style", list(STYLES.keys()), key="style_select", on_change=update_style_logic, disabled=st.session_state.is_rec)
