@@ -35,6 +35,15 @@ NO_TYPING = {"filter_mode": None} if "filter_mode" in inspect.signature(st.selec
 def pick_from_list(label, options, **kwargs):
     return st.selectbox(label, options, **kwargs, **NO_TYPING)
 
+# Short lists: one-tap buttons across the full width. Older Streamlit versions get radio buttons.
+def pick_button(label, options, **kwargs):
+    if "required" in inspect.signature(st.segmented_control).parameters:
+        return st.segmented_control(label, options, required=True, width="stretch", **kwargs)
+    return st.radio(label, options, horizontal=True, **kwargs)
+
+# Fork valves you own, shown as buttons. Add a name from FORK_VALVE_SPECS if you buy another.
+FORK_VALVES_OWNED = ["Purple", "Gold", "Bronze", "Blue"]
+
 # --- ENGINEERING CONSTANTS ---
 CONFIG = {
     "SHOCK_STROKE_MM": 62.5,
@@ -255,7 +264,7 @@ def allowed_choices(key):
         "previous_style": list(STYLES),
         "spring_override": ["Auto"] + [str(r) for r in range(300, 650, 5)],
         "neopos_override": ["Auto", "0", "1", "2", "3"],
-        "valve_override": ["Auto"] + list(FORK_VALVE_SPECS),
+        "valve_override": ["Auto"] + FORK_VALVES_OWNED,
         "shock_valve_override": ["Auto"] + list(SHOCK_VALVE_SPECS),
         "tire_casing_front": list(TIRE_CASINGS),
         "tire_casing_rear": list(TIRE_CASINGS),
@@ -382,6 +391,7 @@ st.markdown(f"""
     .stSelectbox div[data-baseweb="select"] > div {{ background-color: {COLORS['card']}; }}
     div[role="dialog"] {{ background-color: {COLORS['card']}; }}
     .stSlider [data-baseweb="slider"] {{ color: {COLORS['petrol']}; }}
+    div[data-testid="stButtonGroup"] button {{ min-height: 2.75rem; }}
     .stButton>button {{ border: 1px solid {COLORS['accent']}; }}
 </style>
 """, unsafe_allow_html=True)
@@ -839,7 +849,7 @@ with col_env1:
     outside_temp = st.number_input("Outside Temp (°C)", -30.0, 45.0, step=1.0, format="%.0f", key="outside_temp", help="Temperature where you will ride.")
     
 with col_env2:
-    trail_condition = pick_from_list("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
+    trail_condition = pick_button("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
 
 col_pump, col_room = st.columns(2)
 with col_pump:
@@ -914,50 +924,27 @@ st.info("""
 with c1:
     st.subheader("Formula MOD (Coil)")
     
-    sc1, sc2 = st.columns(2)
-    with sc1:
-        spring_options = ["Auto"] + [str(r) for r in range(300, 650, 5)] 
-        spring_override = pick_from_list("Spring Rate (lbs)", options=spring_options, key="spring_override")
-    with sc2:
-        shock_valve_options = ["Auto"] + list(SHOCK_VALVE_SPECS.keys())
-        shock_valve_select = pick_from_list("CTS Valve (Shock)", options=shock_valve_options, help="Select Gold, Orange, or Green.", key="shock_valve_override")
+    spring_options = ["Auto"] + [str(r) for r in range(300, 650, 5)] 
+    spring_override = pick_from_list("Spring Rate (lbs)", options=spring_options, key="spring_override")
+    shock_valve_options = ["Auto"] + list(SHOCK_VALVE_SPECS.keys())
+    shock_valve_select = pick_button("CTS Valve (Shock)", shock_valve_options, help="Soft to firm: Gold, Orange, Green.", key="shock_valve_override")
 
 # --- RIGHT COLUMN (FORK) ---
 with c2:
     st.subheader("Formula Selva V (Air)")
     
-    fc1, fc2 = st.columns(2)
-    with fc1:
-        # Manually define the list to enforce soft-to-hard order
-        ordered_fork_valves = [
-            "Auto", 
-            "Purple", "Gold", "Orange", "Green", "Titanium", 
-            "Bronze", "Blue", "Red"
-        ]
-        
-        # Function to append the categories visually in the dropdown
-        def format_fork_valve(val):
-            if val == "Auto": 
-                return "Auto"
-            elif val in ["Purple", "Gold", "Orange", "Green", "Titanium"]:
-                return f"Linear: {val}"
-            elif val in ["Bronze", "Blue", "Red"]:
-                return f"Progressive: {val}"
-            return val
-
-        fork_valve_select = pick_from_list(
-            "CTS Valve (Installed)", 
-            options=ordered_fork_valves, 
-            format_func=format_fork_valve,
-            key="valve_override"
-        )
-    with fc2:
-        neopos_select = st.select_slider(
-            "Neopos (Installed)", 
-            options=["Auto", "0", "1", "2", "3"], 
-            help=f"Auto recommends: {rec_neopos_peek}.", 
-            key="neopos_override"
-        )
+    neopos_select = st.select_slider(
+        "Neopos (Installed)", 
+        options=["Auto", "0", "1", "2", "3"], 
+        help=f"Auto recommends: {rec_neopos_peek}.", 
+        key="neopos_override"
+    )
+    fork_valve_select = pick_button(
+        "CTS Valve (Fork)", 
+        ["Auto"] + FORK_VALVES_OWNED, 
+        help="Linear: Purple (softer), Gold. Progressive: Bronze (softer), Blue.",
+        key="valve_override"
+    )
 
 # --- RUN CALCULATION ---
 # [FIXED] Using correct variable names from UI
