@@ -39,7 +39,6 @@ CONFIG = {
     "FORK_PSI_BASE_OFFSET": 65.0,
     "FORK_PSI_PER_KG": 0.88,
     "NEOPOS_PSI_DROP": 2.0,
-    "ALTITUDE_PSI_DROP": 1.5,
     "REBOUND_CLICKS_FORK": 19,    
     "ATMOSPHERE_PSI": 14.7,       # Gauge -> absolute pressure
     "TIRE_DROP_COOL_PSI": 1.5,    # On-trail tire drop at 0-10°C (starting point, adjust by feel)
@@ -194,12 +193,12 @@ DEFAULTS = {
     "bike_kg": 16.4,
     "unsprung_kg": 5.5,
     "is_rec": False,
-    "chainring_size": 34,
     "outside_temp": 17.0,
     "pump_location": "Inside",
     "room_temp": 20.0,
     "trail_condition": "Dry",
-    "altitude": 250,
+    "pump_altitude": 250,    # Advanced: no effect while both heights are equal
+    "lowest_altitude": 250,
     "style_select": "Trail",
     "previous_style": "Trail",
     "sag_slider": 33.0,
@@ -237,13 +236,12 @@ OLD_TEMPERATURE_LINKS = {"Standard (>10°C)": 20.0, "Cool (0-10°C)": 5.0, "Free
 # Allowed values for anything that can arrive through a shared link
 NUMBER_LIMITS = {
     "rider_kg": (40.0, 140.0), "bike_kg": (10.0, 30.0), "unsprung_kg": (2.0, 10.0),
-    "sag_slider": (30.0, 35.0), "bias_slider": (55, 70), "altitude": (0, 3000),
+    "sag_slider": (30.0, 35.0), "bias_slider": (55, 70), "pump_altitude": (0, 3000), "lowest_altitude": (0, 3000),
     "outside_temp": (-30.0, 45.0), "room_temp": (0.0, 35.0),
 }
 
 def allowed_choices(key):
     return {
-        "chainring_size": [30, 32, 34, 36],
         "pump_location": ["Inside", "Outside"],
         "trail_condition": ["Dry", "Wet", "Mud"],
         "style_select": list(STYLES),
@@ -292,10 +290,10 @@ def initialize_state():
         st.session_state.room_temp = safe_float(query_params.get("room_temp"), DEFAULTS["room_temp"])
         
     # Integers
-    if "chainring_size" not in st.session_state:
-        st.session_state.chainring_size = safe_int(query_params.get("chainring_size"), DEFAULTS["chainring_size"])
-    if "altitude" not in st.session_state:
-        st.session_state.altitude = safe_int(query_params.get("altitude"), DEFAULTS["altitude"])
+    if "pump_altitude" not in st.session_state:
+        st.session_state.pump_altitude = safe_int(query_params.get("pump_altitude"), DEFAULTS["pump_altitude"])
+    if "lowest_altitude" not in st.session_state:
+        st.session_state.lowest_altitude = safe_int(query_params.get("lowest_altitude"), DEFAULTS["lowest_altitude"])
     if "bias_slider" not in st.session_state:
         st.session_state.bias_slider = safe_int(query_params.get("bias_slider"), DEFAULTS["bias_slider"])
 
@@ -328,8 +326,9 @@ def sync_to_url():
         if key in st.session_state:
             params[key] = st.session_state[key]
     st.query_params.update(params)
-    if "temperature" in st.query_params:
-        del st.query_params["temperature"]  # replaced by outside_temp
+    for old_key in ("temperature", "altitude", "chainring_size"):  # no longer used
+        if old_key in st.query_params:
+            del st.query_params[old_key]
 
 def reset_form_callback():
     st.query_params.clear()
@@ -398,6 +397,19 @@ def pump_pressure(riding_psi, riding_temp, pump_temp):
     absolute = riding_psi + CONFIG["ATMOSPHERE_PSI"]
     return absolute * (pump_temp + 273.15) / (riding_temp + 273.15) - CONFIG["ATMOSPHERE_PSI"]
 
+def altitude_shift(pump_altitude, lowest_altitude):
+    # psi to add when pumping so the gauge pressure is right at the lowest point of the ride
+    def air_psi(metres):
+        return CONFIG["ATMOSPHERE_PSI"] * (1 - 2.25577e-5 * metres) ** 5.25588
+    return air_psi(lowest_altitude) - air_psi(pump_altitude)
+
+def get_descent_note(style, is_recovery, outside_temp):
+    if is_recovery or style != "Flow / Park": return None
+    note = "**Long lift or shuttle descents:** the shock oil warms up and damping gets lighter. Check the rear after 2 or 3 runs. If it feels livelier, close Shock Rebound 1 click."
+    if outside_temp < 0:
+        note += " The extra rebound clicks for freezing weather may become too fast once the shock is warm."
+    return note
+
 def get_cold_notes(outside_temp, fork_valve, shock_valve):
     notes = []
     if outside_temp <= 10:
@@ -463,7 +475,7 @@ def get_neopos_count(weight, style, is_recovery):
     if weight < 65: val = 0
     return max(0, min(3, val))
 
-def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_manual, altitude, outside_temp, pump_location, room_temp, trail_condition, is_recovery, chainring_size, neopos_select, spring_override, fork_valve_override, shock_valve_override, tire_casing_front, tire_casing_rear, tire_width, tire_insert, is_tubeless, problem_select):
+def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_manual, pump_altitude, lowest_altitude, outside_temp, pump_location, room_temp, trail_condition, is_recovery, neopos_select, spring_override, fork_valve_override, shock_valve_override, tire_casing_front, tire_casing_rear, tire_width, tire_insert, is_tubeless, problem_select):
     if is_recovery: style_key = "Trail"  # also covers shared links that carry another style
     s_data = STYLES[style_key]
     
@@ -648,7 +660,6 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
 
         # Fork
     base_psi = CONFIG["FORK_PSI_BASE_OFFSET"] + ((rider_kg - 75) * CONFIG["FORK_PSI_PER_KG"])
-    alt_penalty = (altitude / 1000.0) * CONFIG["ALTITUDE_PSI_DROP"]
     neopos_correction = int(fork_ramp_delta / 3) 
     
     # 1. Enforce physical hardware locks
@@ -666,7 +677,7 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     if effective_neopos_delta < 0: 
         psi_safety = abs(effective_neopos_delta) * 3.0
         
-    raw_psi = base_psi - (final_neopos_count * CONFIG["NEOPOS_PSI_DROP"]) - alt_penalty + psi_safety
+    raw_psi = base_psi - (final_neopos_count * CONFIG["NEOPOS_PSI_DROP"]) + psi_safety
 
     psi_correction_factor = 1.0 - (fork_support_delta * 0.03)
     final_psi = raw_psi * psi_correction_factor
@@ -747,6 +758,8 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
     fork_reb_total_adj = reb_adj_fork
     fork_lsc_total_adj = lsc_adj_fork
 
+    alt_psi = altitude_shift(pump_altitude, lowest_altitude)
+
     return {
         "mod_rate": ideal_rate_exact,
         "active_rate": active_rate,
@@ -756,7 +769,7 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
         "shock_reb_adj": shock_reb_total_adj,
         "shock_lsc_adj": shock_lsc_total_adj,
         "fork_psi": final_psi,  # while riding
-        "fork_pump": pump_pressure(final_psi, outside_temp, pump_temp),
+        "fork_pump": pump_pressure(final_psi, outside_temp, pump_temp) + alt_psi,
         "fork_cts": fork_valve_active,
         "shock_cts": shock_valve_active,
         "shock_cts_ideal": shock_valve_ideal,
@@ -775,9 +788,11 @@ def calculate_setup(rider_kg, bike_kg, unsprung_kg, style_key, sag_target, bias_
         "shock_support_delta": shock_support_delta,
         "tire_front": final_f_psi,
         "tire_rear": final_r_psi,
-        "tire_front_pump": pump_pressure(final_f_psi, outside_temp, pump_temp),
-        "tire_rear_pump": pump_pressure(final_r_psi, outside_temp, pump_temp),
+        "tire_front_pump": pump_pressure(final_f_psi, outside_temp, pump_temp) + alt_psi,
+        "tire_rear_pump": pump_pressure(final_r_psi, outside_temp, pump_temp) + alt_psi,
         "cold_notes": get_cold_notes(outside_temp, fork_valve_active, shock_valve_active),
+        "altitude_psi": alt_psi,
+        "descent_note": get_descent_note(style_key, is_recovery, outside_temp),
         "diag_msg": diag_msg,
         "hardware_msg": hardware_msg,
         "diag_shock_reb_val": diag_shock_reb,
@@ -817,13 +832,7 @@ with col_env1:
     outside_temp = st.number_input("Outside Temp (°C)", -30.0, 45.0, step=1.0, format="%.0f", key="outside_temp", help="Temperature where you will ride.")
     
 with col_env2:
-    chainring_size = st.selectbox("Chainring Size", [30, 32, 34, 36], index=1, key="chainring_size", help="Shown in the PDF report. It does not change any setting.")
-
-col_alt, col_dummy = st.columns([0.5, 0.5])
-with col_alt:
     trail_condition = st.selectbox("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
-with col_dummy:
-    altitude = st.number_input("Max Altitude (m)", 0, 3000, step=50, key="altitude")
 
 col_pump, col_room = st.columns(2)
 with col_pump:
@@ -832,6 +841,14 @@ room_temp = st.session_state.room_temp
 if pump_location == "Inside":
     with col_room:
         room_temp = st.number_input("Room Temp (°C)", 0.0, 35.0, step=1.0, format="%.0f", key="room_temp", help="Temperature of the bike when you pump it up.")
+
+with st.expander("Advanced"):
+    st.caption("Altitude: only needed when you pump up at a different height than you ride. Equal heights change nothing.")
+    adv1, adv2 = st.columns(2)
+    with adv1:
+        pump_altitude = st.number_input("Pumped up at (m)", 0, 3000, step=50, key="pump_altitude")
+    with adv2:
+        lowest_altitude = st.number_input("Lowest point of the ride (m)", 0, 3000, step=50, key="lowest_altitude")
 
 st.markdown("---")
 
@@ -939,7 +956,7 @@ with c2:
 # [FIXED] Using correct variable names from UI
 res = calculate_setup(
     rider_kg, bike_kg, unsprung_kg, style_key, target_sag, target_bias, 
-    altitude, outside_temp, pump_location, room_temp, trail_condition, is_rec, chainring_size, 
+    pump_altitude, lowest_altitude, outside_temp, pump_location, room_temp, trail_condition, is_rec, 
     neopos_select, spring_override, 
     fork_valve_select,   # Corrected from fork_valve_override
     shock_valve_select,  # Corrected from shock_valve_override
@@ -953,13 +970,22 @@ tp1, tp2 = st.columns(2)
 tp1.metric(f"Front Tire (pump {pump_location.lower()})", f"{res['tire_front_pump']:.1f} psi")
 tp2.metric(f"Rear Tire (pump {pump_location.lower()})", f"{res['tire_rear_pump']:.1f} psi")
 
+altitude_used = pump_altitude != lowest_altitude
+ride_place = f" at {lowest_altitude} m" if altitude_used else ""
+if altitude_used:
+    st.info(f"⛰️ **Altitude: {res['altitude_psi']:+.1f} psi** on tires and fork (pumped at {pump_altitude} m, lowest point {lowest_altitude} m).")
 if pump_location == "Inside":
-    st.info(f"**ℹ️ Pump inside** with the bike at {room_temp:.0f}°C. Riding at {outside_temp:.0f}°C this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
+    st.info(f"**ℹ️ Pump inside** with the bike at {room_temp:.0f}°C. Riding at {outside_temp:.0f}°C{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
+elif altitude_used:
+    st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to {outside_temp:.0f}°C. Riding{ride_place} this becomes: front {res['tire_front']:.1f} psi, rear {res['tire_rear']:.1f} psi, fork {res['fork_psi']:.1f} psi.")
 else:
     st.info(f"**ℹ️ Pump outside** once the bike has cooled or warmed to {outside_temp:.0f}°C. The pressures shown are the riding pressures.")
 
 for note in res['cold_notes']:
     st.info(f"❄️ {note}")
+
+if res['descent_note']:
+    st.info(f"🚠 {res['descent_note']}")
 
 st.markdown("---")
 
@@ -1063,7 +1089,9 @@ def generate_pdf(data):
     pdf.cell(200, 6, f"Style: {style_key} | Outside: {outside_temp:.0f}°C | Cond: {trail_condition}", ln=True)
     pump_text = f"Inside at {room_temp:.0f}°C" if pump_location == "Inside" else "Outside, at riding temperature"
     pdf.cell(200, 6, f"Pumped up: {pump_text}", ln=True)
-    pdf.cell(200, 6, f"Altitude: {altitude}m | Chainring: {chainring_size}T | Recovery: {'Active' if is_rec else 'Inactive'}", ln=True)
+    if altitude_used:
+        pdf.cell(200, 6, f"Altitude: pumped at {pump_altitude} m, lowest point {lowest_altitude} m ({data['altitude_psi']:+.1f} psi)", ln=True)
+    pdf.cell(200, 6, f"Recovery: {'Active' if is_rec else 'Inactive'}", ln=True)
     
     # 2. Kinematics & Targets
     pdf.ln(4)
@@ -1146,6 +1174,11 @@ def generate_pdf(data):
         pdf.set_font("Arial", size=10)
         for note in data['cold_notes']:
             pdf.multi_cell(0, 6, pdf_safe(note))
+
+    if data['descent_note']:
+        pdf.ln(4)
+        pdf.set_font("Arial", size=10)
+        pdf.multi_cell(0, 6, pdf_safe(data['descent_note']))
 
     # 8. Kinematic Notes
     if data['kinematic_notes']:
