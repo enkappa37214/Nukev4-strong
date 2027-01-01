@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 from fpdf import FPDF
+import inspect
 import math
 import locale
 import streamlit.components.v1 as components 
@@ -27,6 +28,12 @@ components.html(
     """, 
     height=0
 )
+
+# Dropdowns without typing: no text cursor, no phone keyboard (needs Streamlit 1.60 or newer)
+NO_TYPING = {"filter_mode": None} if "filter_mode" in inspect.signature(st.selectbox).parameters else {}
+
+def pick_from_list(label, options, **kwargs):
+    return st.selectbox(label, options, **kwargs, **NO_TYPING)
 
 # --- ENGINEERING CONSTANTS ---
 CONFIG = {
@@ -832,7 +839,7 @@ with col_env1:
     outside_temp = st.number_input("Outside Temp (°C)", -30.0, 45.0, step=1.0, format="%.0f", key="outside_temp", help="Temperature where you will ride.")
     
 with col_env2:
-    trail_condition = st.selectbox("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
+    trail_condition = pick_from_list("Trail Condition", ["Dry", "Wet", "Mud"], key="trail_condition")
 
 col_pump, col_room = st.columns(2)
 with col_pump:
@@ -855,7 +862,7 @@ st.markdown("---")
 st.subheader("2. Tuning")
 col_style, col_sag, col_bias = st.columns(3)
 with col_style:
-    style_key = st.selectbox("Riding Style", list(STYLES.keys()), key="style_select", on_change=update_style_logic, disabled=st.session_state.is_rec)
+    style_key = pick_from_list("Riding Style", list(STYLES.keys()), key="style_select", on_change=update_style_logic, disabled=st.session_state.is_rec)
 with col_sag:
     target_sag = st.slider("Target Sag (%)", 30.0, 35.0, key="sag_slider", step=0.5, help="Nukeproof Kinematic Limit")
 with col_bias:
@@ -865,13 +872,13 @@ st.markdown("---")
 st.subheader("3. Tires")
 t1, t2, t3, t4, t5 = st.columns(5)
 with t1:
-    tire_casing_front = st.selectbox("Front Casing", list(TIRE_CASINGS.keys()), key="tire_casing_front")
+    tire_casing_front = pick_from_list("Front Casing", list(TIRE_CASINGS.keys()), key="tire_casing_front")
 with t2:
-    tire_casing_rear = st.selectbox("Rear Casing", list(TIRE_CASINGS.keys()), key="tire_casing_rear")
+    tire_casing_rear = pick_from_list("Rear Casing", list(TIRE_CASINGS.keys()), key="tire_casing_rear")
 with t3:
-    tire_width = st.selectbox("Width", list(TIRE_WIDTHS.keys()), key="tire_width")
+    tire_width = pick_from_list("Width", list(TIRE_WIDTHS.keys()), key="tire_width")
 with t4:
-    tire_insert = st.selectbox("Inserts", list(TIRE_INSERTS.keys()), key="tire_insert")
+    tire_insert = pick_from_list("Inserts", list(TIRE_INSERTS.keys()), key="tire_insert")
 with t5:
     st.write("") 
     st.write("") 
@@ -880,7 +887,7 @@ with t5:
 # [NEW] DIAGNOSTICS SECTION
 st.markdown("---")
 st.subheader("4. Diagnostics (Post-Ride)")
-problem_select = st.selectbox(
+problem_select = pick_from_list(
     "Did you experience any issues?",
     list(DIAGNOSTIC_PROBLEMS.keys()),
     key="problem_select"
@@ -910,10 +917,10 @@ with c1:
     sc1, sc2 = st.columns(2)
     with sc1:
         spring_options = ["Auto"] + [str(r) for r in range(300, 650, 5)] 
-        spring_override = st.selectbox("Spring Rate (lbs)", options=spring_options, key="spring_override")
+        spring_override = pick_from_list("Spring Rate (lbs)", options=spring_options, key="spring_override")
     with sc2:
         shock_valve_options = ["Auto"] + list(SHOCK_VALVE_SPECS.keys())
-        shock_valve_select = st.selectbox("CTS Valve (Shock)", options=shock_valve_options, help="Select Gold, Orange, or Green.", key="shock_valve_override")
+        shock_valve_select = pick_from_list("CTS Valve (Shock)", options=shock_valve_options, help="Select Gold, Orange, or Green.", key="shock_valve_override")
 
 # --- RIGHT COLUMN (FORK) ---
 with c2:
@@ -938,7 +945,7 @@ with c2:
                 return f"Progressive: {val}"
             return val
 
-        fork_valve_select = st.selectbox(
+        fork_valve_select = pick_from_list(
             "CTS Valve (Installed)", 
             options=ordered_fork_valves, 
             format_func=format_fork_valve,
